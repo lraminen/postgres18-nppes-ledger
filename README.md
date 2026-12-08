@@ -2,7 +2,7 @@
 
 A state-scoped PostgreSQL 18 ledger for CMS provider history and Open Payments. The project aims to answer which practice location and specialty a provider held on the date of a payment, whether the NPI was active that day, and whether an apparent disappearance was a deactivation or a move out of scope.
 
-Phase 1 provides the PostgreSQL 18 environment and temporal schema. Phase 2 adds state-scoped NPPES V.2 provider ingestion. Phase 3 adds temporal practice locations, mailing addresses, and taxonomy and license records. Phase 4 loads CMS General Payments into the temporal fact and quarantine tables. See the [NPPES ingestion runbook](ingestion/README.md) and the [Open Payments runbook](ingestion/open-payments.md).
+The ledger ingests state-scoped NPPES V.2 provider, location, and taxonomy history. It loads CMS General Payments into temporal fact and quarantine tables. The analytics queries use those tables to attribute payments, audit anomalies, and reconstruct provider profiles. See the [NPPES ingestion runbook](ingestion/README.md) and the [Open Payments runbook](ingestion/open-payments.md).
 
 ## Local setup
 
@@ -27,14 +27,56 @@ PostgreSQL listens on `127.0.0.1:55432` by default. Set `POSTGRES_PORT` in `.env
 
 The commands also work in Codex Cloud when the environment exposes Docker and Compose. If Docker is unavailable there, validate the database on a local PostgreSQL 18 instance or in CI, and record the environment and commands in the handoff.
 
-## Project design
+## Architecture
+
+```mermaid
+flowchart LR
+    NPPES["CMS NPPES monthly and weekly ZIPs"] --> Stage["State filter and COPY staging"]
+    Stage --> Provider["Temporal provider history"]
+    Stage --> Children["Temporal locations and taxonomies"]
+    Stage --> Audit["Batch receipts and change audit"]
+    CMS["CMS Open Payments API or CSV"] --> Loader["Scoped payment loader"]
+    Provider --> Loader
+    Loader --> Facts["Accepted payments with PERIOD foreign key"]
+    Loader --> Quarantine["Quarantine and reasons"]
+    Loader --> Audit
+    Provider --> Analytics["Point-in-time analytics"]
+    Children --> Analytics
+    Facts --> Analytics
+    Quarantine --> Analytics
+    Audit --> Analytics
+```
 
 - Stream NPPES V.2 full and weekly ZIP snapshots into PostgreSQL staging with psycopg COPY. The loader retains open provider NPIs in the filter to reconcile blank-state deactivations and out-of-scope moves.
 - Store provider, practice-location, and taxonomy history in half-open `daterange` values. Use `WITHOUT OVERLAPS` for temporal keys, a `PERIOD` foreign key for payment-date coverage, and categorized quarantine for invalid or out-of-scope payments.
 - Start with the CMS V.2 quickstart scoped to VA and then VA, MD, and DC. The baseline assumes the observed provider attributes from enumeration until the first observed change. Use the optional NBER replay for earlier observed history.
-- Deliver fixture-backed ingestion and point-in-time queries first. Keep Rust FDW and Arrow Flight SQL experiments independent of the core milestone.
 
 See the [architecture and dataset notes](docs/architecture.md).
+
+## Analytics
+
+After applying migrations and loading a scoped ledger, export the reports with `psql -X -v ON_ERROR_STOP=1 --csv -f sql/analytics/<file>` using the same libpq settings as the loaders.
+
+| Script | Result |
+| --- | --- |
+| [Payment attribution](sql/analytics/01_as_of_payment_attribution.sql) | One row per accepted payment, with historical practice city and specialty on its payment date, current coverage, and drift. Drift is unknown where a comparison side is missing. |
+| [Quarantine and deactivation](sql/analytics/02_quarantine_and_deactivation_audit.sql) | Counts by payment batch and rejection reason, followed by accepted payments in the 30 calendar days before an NPI deactivation. |
+| [Mobility and specialty](sql/analytics/03_mobility_and_specialty_shifts.sql) | Interstate and taxonomy changes between adjacent covered slices, plus out-of-scope moves recorded by the audit. A return after a coverage gap has no inferred migration path. |
+| [Provider time machine](sql/analytics/04_provider_time_machine.sql) | Installs `get_provider_as_of(npi, date)` through `make migrate`. Each covered date returns provider identity, active locations and taxonomies, and accepted calendar-year-to-date payment totals. Dates outside coverage return zero rows. |
+
+```sql
+SELECT npi, as_of_date, provider ->> 'primary_practice_state' AS state,
+       ytd_payment_count, ytd_amount_usd
+FROM get_provider_as_of('1538763081', DATE '2025-01-09');
+```
+
+The baseline projects first-observed attributes back to enumeration. Point-in-time results represent the state-scoped ledger's covered history. A payment covered by the native `PERIOD` foreign key can still have missing child data. The attribution query keeps it and leaves the practice city blank. The time machine aggregates locations, taxonomies and payments independently to keep payment counts and amounts stable when a provider has multiple child rows.
+
+## Testing and benchmarks
+
+GitHub Actions runs migrations, SQL smoke and constraint checks, and pytest against the pinned PostgreSQL 18.7 image. The compact Virginia fixture combines selected public payment fields from the [CMS 2025 bulk release](ingestion/open-payments.md) with matching practice fields from the [CMS November 16–22, 2026 NPPES weekly archive](https://download.cms.gov/nppes/NPPES_Data_Dissemination_111626_112226_Weekly_V2.zip). The tests supply synthetic values for the remaining input fields and run without downloading CMS files.
+
+See the [benchmark commands and methodology](benchmarks/README.md) for reproducing the two state-scope runs and capturing PostgreSQL plans.
 
 ## Repository layout
 
@@ -47,11 +89,11 @@ See the [architecture and dataset notes](docs/architecture.md).
 | `sql/analytics/` | Point-in-time attribution, compliance, mobility, and timeline queries. |
 | `src/nppes_ledger/` | Python CLI, downloaders, streaming loaders, and database code. |
 | `ingestion/` | Dataset-specific ingestion and replay notes. |
-| `tests/` | SQL smoke and temporal constraint tests. |
+| `tests/` | SQL smoke tests, temporal constraints, and pytest coverage for ingestion and analytics. |
 | `extensions/` | Optional Rust FDW and Arrow Flight SQL experiments. |
 | `benchmarks/` | Controlled workloads and benchmark methodology. |
 | `scripts/` | Local and Cloud environment commands. |
-| `.github/` | Pull request template and space for CI workflows. |
+| `.github/` | PostgreSQL 18 CI workflow and pull request template. |
 
 ## Contributing
 
