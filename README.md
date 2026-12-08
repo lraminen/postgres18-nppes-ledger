@@ -2,7 +2,7 @@
 
 A state-scoped PostgreSQL 18 ledger for CMS provider history and Open Payments. The project aims to answer which practice location and specialty a provider held on the date of a payment, whether the NPI was active that day, and whether an apparent disappearance was a deactivation or a move out of scope.
 
-Phase 1 provides the PostgreSQL 18 environment and temporal schema. Phase 2 adds state-scoped NPPES V.2 provider ingestion. Phase 3 adds temporal practice locations, mailing addresses, and taxonomy and license records. See the [ingestion runbook](ingestion/README.md) for replay commands, upgrade steps, and an as-of query.
+Phase 1 provides the PostgreSQL 18 environment and temporal schema. Phase 2 adds state-scoped NPPES V.2 provider ingestion. Phase 3 adds temporal practice locations, mailing addresses, and taxonomy and license records. Phase 4 loads CMS General Payments into the temporal fact and quarantine tables. See the [NPPES ingestion runbook](ingestion/README.md) and the [Open Payments runbook](ingestion/open-payments.md).
 
 ## Local setup
 
@@ -41,7 +41,7 @@ See the [architecture and dataset notes](docs/architecture.md).
 | Path | Purpose |
 | --- | --- |
 | `docs/` | Architecture, dataset provenance, decisions, and contributor notes. |
-| `sql/00_extensions.sql`–`sql/05_schema_child_batches.sql` | Ordered extension, audit, dimension, fact, and staging SQL. |
+| `sql/00_extensions.sql`–`sql/06_schema_open_payment_batches.sql` | Ordered extension, audit, dimension, fact, and staging SQL. |
 | `sql/migrations/` | Transactional migration entry point. |
 | `sql/merges/` | Full and incremental reconciliation and validated payment-load SQL. |
 | `sql/analytics/` | Point-in-time attribution, compliance, mobility, and timeline queries. |

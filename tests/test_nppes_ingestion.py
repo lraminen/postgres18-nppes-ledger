@@ -92,7 +92,7 @@ def db():
         conn.execute("CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public")
         for filename in (
             "01_schema_audit.sql", "02_schema_dimensions.sql", "03_schema_facts.sql",
-            "04_schema_staging.sql", "05_schema_child_batches.sql",
+            "04_schema_staging.sql", "05_schema_child_batches.sql", "06_schema_open_payment_batches.sql",
         ):
             conn.execute((ROOT / "sql" / filename).read_text())
         yield conn
