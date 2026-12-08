@@ -55,4 +55,4 @@ See the [architecture and dataset notes](docs/architecture.md).
 
 ## Contributing
 
-Start from a bounded GitHub issue with an owner, dependencies, acceptance criteria, and expected checks. Use an isolated branch or worktree from the default branch and ask the repository owner to confirm the branch name after creation. Link the issue in the pull request and record the commands, results, schema or data impact, and any blockers. The planned merge gates require passing CI and human approval. Record material decisions and integration results in the linked issue or pull request.
+If helping or forking, start from a bounded GitHub issue with an owner, dependencies, acceptance criteria, and expected checks. Use an isolated branch or worktree from the default branch and ask the repository owner to confirm the branch name after creation. Link the issue in the pull request and record the commands, results, schema or data impact, and any blockers. The planned merge gates require passing CI and human approval. Record material decisions and integration results in the linked issue or pull request.
