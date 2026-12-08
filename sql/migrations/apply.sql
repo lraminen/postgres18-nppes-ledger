@@ -41,3 +41,13 @@ SELECT NOT EXISTS (
     \ir ../06_schema_open_payment_batches.sql
     INSERT INTO nppes_schema_migrations (version) VALUES (3);
 \endif
+
+SELECT NOT EXISTS (
+    SELECT FROM nppes_schema_migrations WHERE version = 4
+) AS apply_provider_time_machine
+\gset
+
+\if :apply_provider_time_machine
+    \ir ../analytics/04_provider_time_machine.sql
+    INSERT INTO nppes_schema_migrations (version) VALUES (4);
+\endif

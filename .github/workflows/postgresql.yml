@@ -1,0 +1,59 @@
+name: PostgreSQL 18
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        # PostgreSQL 18.7 Bookworm, matching docker-compose.yml.
+        image: postgres:18@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+        env:
+          POSTGRES_DB: nppes_ci
+          POSTGRES_USER: nppes_ci
+          POSTGRES_PASSWORD: nppes_ci
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U nppes_ci -d nppes_ci"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 55432
+      PGDATABASE: nppes_ci
+      PGUSER: nppes_ci
+      PGPASSWORD: nppes_ci
+      NPPES_TEST_DSN: dbname=nppes_ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Check Git patch whitespace
+        if: github.event_name == 'pull_request'
+        run: git diff --check HEAD^ HEAD
+      - name: Install locked dependencies
+        run: uv sync --locked
+      - name: Apply migrations and verify replay
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -1 -f sql/migrations/apply.sql
+          psql -X -v ON_ERROR_STOP=1 -1 -f sql/migrations/apply.sql
+      - name: Check the PostgreSQL engine and temporal constraints
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -f tests/smoke.sql
+          psql -X -v ON_ERROR_STOP=1 -f tests/constraints.sql
+      - name: Verify loaders and analytics
+        run: uv run --no-sync pytest -q
