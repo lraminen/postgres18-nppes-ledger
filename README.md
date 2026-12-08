@@ -2,26 +2,25 @@
 
 A state-scoped PostgreSQL 18 ledger for CMS provider history and Open Payments. The project aims to answer which practice location and specialty a provider held on the date of a payment, whether the NPI was active that day, and whether an apparent disappearance was a deactivation or a move out of scope.
 
-The bootstrap includes a pinned PostgreSQL container, a locked Python environment, the bundled `btree_gist` extension migration, and a database smoke test. Domain migrations, data loaders, payment analytics, and benchmarks are planned work.
+Phase 1 provides a pinned PostgreSQL container, a locked Python environment, the temporal schema, and constraint tests. Data loaders, payment analytics, and benchmarks are planned work.
 
 ## Local setup
 
 Use Bash, GNU Make, Docker with Compose v2, and [uv](https://docs.astral.sh/uv/getting-started/installation/) with Python 3.12. Run from the repository root.
 
 ```sh
-make setup
-make db-up
-make migrate
-make test
+make up && make test-constraints
 make db-down
 ```
 
 | Command | What it does |
 | --- | --- |
 | `make setup` | Syncs Python dependencies from `uv.lock` and creates `.env` from `.env.example` with a generated local password on first run. |
+| `make up` | Runs setup, waits for PostgreSQL, and applies the Phase 1 schema. |
 | `make db-up` | Starts PostgreSQL 18.7 and waits for the service health check. |
-| `make migrate` | Applies the idempotent `btree_gist` bootstrap migration to the Compose database. |
-| `make test` | Checks PostgreSQL 18, rejects invalid temporal records, and verifies a deferred temporal foreign key across an atomic range split. The fixture runs inside a rolled-back transaction. |
+| `make migrate` | Applies the ordered Phase 1 SQL in a single transaction and records the applied version. Existing bootstrap volumes retain their data. |
+| `make test-constraints` | Checks overlap rejection, payment-date coverage, and deferred range splits against the migrated tables. Synthetic fixtures roll back at the end. |
+| `make test` | Runs the original PostgreSQL 18 smoke test using temporary tables. |
 | `make db-down` | Stops and removes the Compose containers. The named PostgreSQL volume persists. |
 
 PostgreSQL listens on `127.0.0.1:55432` by default. Set `POSTGRES_PORT` in `.env` for a different local port. PostgreSQL applies `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD` when it initializes an empty volume. Keep `.env` out of Git.
@@ -42,12 +41,13 @@ See the [architecture and dataset notes](docs/architecture.md).
 | Path | Purpose |
 | --- | --- |
 | `docs/` | Architecture, dataset provenance, decisions, and contributor notes. |
-| `sql/migrations/` | Ordered schema migrations. |
+| `sql/00_extensions.sql`–`sql/04_schema_staging.sql` | Ordered extension, audit, dimension, fact, and staging SQL. |
+| `sql/migrations/` | Transactional migration entry point. |
 | `sql/merges/` | Full and incremental reconciliation and validated payment-load SQL. |
 | `sql/analytics/` | Point-in-time attribution, compliance, mobility, and timeline queries. |
 | `src/nppes_ledger/` | Python CLI, downloaders, streaming loaders, and database code. |
 | `ingestion/` | Dataset-specific ingestion and replay notes. |
-| `tests/` | SQL smoke checks and planned ingestion and temporal regression tests. |
+| `tests/` | SQL smoke and temporal constraint tests. |
 | `extensions/` | Optional Rust FDW and Arrow Flight SQL experiments. |
 | `benchmarks/` | Controlled workloads and benchmark methodology. |
 | `scripts/` | Local and Cloud environment commands. |

@@ -16,16 +16,19 @@ case "${1:-}" in
         docker compose up -d --wait --wait-timeout 90 db
         ;;
     migrate)
-        db_psql --single-transaction --file=- < sql/migrations/0001_enable_btree_gist.sql
+        db_psql --single-transaction --file=/opt/nppes/sql/migrations/apply.sql
         ;;
     test)
         db_psql --file=- < tests/smoke.sql
+        ;;
+    test-constraints)
+        db_psql --file=- < tests/constraints.sql
         ;;
     down)
         docker compose down
         ;;
     *)
-        printf 'Usage: %s {up|migrate|test|down}\n' "$0" >&2
+        printf 'Usage: %s {up|migrate|test|test-constraints|down}\n' "$0" >&2
         exit 2
         ;;
 esac

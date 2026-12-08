@@ -21,10 +21,12 @@ The quickstart projects the first observed V.2 provider attributes back to the e
 
 ## Temporal schema and queries
 
-The schema plan includes provider, location, and taxonomy dimensions, Open Payments facts and quarantine, batch and change-audit tables, and staging tables. The bundled `btree_gist` extension supports scalar identifiers alongside ranges in temporal keys. Use half-open `daterange` values. Keep coverage gaps for deactivation and scope exits so a payment inside a gap cannot satisfy the temporal foreign key. Confirm taxonomy identity, lifecycle boundaries, and batch transaction semantics alongside the fixture contract before implementing the domain migrations.
+The Phase 1 schema includes provider, location, and taxonomy dimensions, Open Payments facts and quarantine, batch and change-audit tables, and unlogged staging tables. The bundled `btree_gist` extension supports scalar identifiers alongside ranges in temporal keys. The taxonomy key includes license state, so a provider can hold the same taxonomy in multiple states at once. Rows with a missing state share one key for overlap checks.
+
+Payment dates generate single-day, half-open `daterange` values. The `PERIOD` foreign key checks date coverage for the matching NPI. Ingestion must leave gaps for deactivation and scope exits, since coverage is determined by the stored ranges. The foreign key is deferred by default so an atomic split can replace a range covering existing payments. Staging tables are shared and must be used by one batch at a time until the ingestion workflow defines batch isolation.
 
 The initial analytics cover payment-date attribution, quarantine and deactivation, interstate mobility and specialty shifts, and an as-of provider timeline. Validate the same query results against fixture and replay data. For controlled benchmarks, capture the dataset scale (VA or VA/MD/DC), hardware, PostgreSQL settings, cache state, ingestion throughput and memory, and `EXPLAIN (ANALYZE, BUFFERS)` results.
 
 ## Delivery sequence
 
-The foundation supplies the local environment and smoke check. The core milestone adds domain schemas and fixtures, then stateful NPPES replay, child dimensions, Open Payments and quarantine, and temporal queries. Validate overlaps, boundary dates, reactivation gaps, duplicate batches, interstate moves, and atomic splits under existing facts. Run Rust FDW and Arrow Flight SQL experiments separately. Use local or dedicated infrastructure for larger replays and performance measurements.
+Phase 1 supplies the local environment, schema, and temporal constraint checks. The core milestone adds stateful NPPES replay, child-dimension reconciliation, Open Payments and quarantine loading, and temporal queries. Validate duplicate batches and interstate moves when the loaders are in place. Run Rust FDW and Arrow Flight SQL experiments separately. Use local or dedicated infrastructure for larger replays and performance measurements.
