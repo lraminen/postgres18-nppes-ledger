@@ -26,7 +26,7 @@ LEFT JOIN LATERAL (
     FROM dim_provider_location AS l
     WHERE l.npi = f.npi AND l.location_role = 'PRIMARY_PRACTICE'
       AND l.valid_period @> f.payment_date
-    ORDER BY lower(l.valid_period) DESC, l.address_hash
+    ORDER BY lower(l.valid_period) DESC NULLS LAST, l.address_hash
     LIMIT 1
 ) AS payment_location ON true
 LEFT JOIN LATERAL (
@@ -34,7 +34,7 @@ LEFT JOIN LATERAL (
     FROM dim_provider_location AS l
     WHERE l.npi = current_provider.npi AND l.location_role = 'PRIMARY_PRACTICE'
       AND l.valid_period @> CURRENT_DATE
-    ORDER BY lower(l.valid_period) DESC, l.address_hash
+    ORDER BY lower(l.valid_period) DESC NULLS LAST, l.address_hash
     LIMIT 1
 ) AS current_location ON true
 ORDER BY f.record_id;

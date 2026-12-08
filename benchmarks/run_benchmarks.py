@@ -36,18 +36,20 @@ FULL_ABSENCE_SETUP = """
     CREATE INDEX ON pg_temp.bench_full_provider (npi) WHERE upper_inf(valid_period);
     ANALYZE pg_temp.bench_full_provider;
 """
+PAYMENT_WINDOW = """
+    SELECT npi, payment_date, amount_usd FROM fact_open_payment
+    WHERE payment_date >= %s AND payment_date < %s AND program_year = %s
+"""
 RANGE_JOIN = """
     SELECT count(*), sum(f.amount_usd)
-    FROM fact_open_payment AS f
+    FROM payments AS f
     JOIN pg_temp.bench_provider AS p ON p.npi = f.npi AND p.valid_period @> f.payment_date
-    WHERE f.payment_date >= %s AND f.payment_date < %s AND f.program_year = %s
 """
 BOUNDARY_JOIN = """
     SELECT count(*), sum(f.amount_usd)
-    FROM fact_open_payment AS f
+    FROM payments AS f
     JOIN pg_temp.bench_boundaries AS p ON p.npi = f.npi
         AND f.payment_date >= p.valid_from AND f.payment_date < p.valid_to
-    WHERE f.payment_date >= %s AND f.payment_date < %s AND f.program_year = %s
 """
 SETTINGS = (
     "work_mem", "shared_buffers", "effective_cache_size", "random_page_cost",
@@ -85,11 +87,12 @@ def staging_copy(conn, archive, baseline, states):
             elapsed = perf_counter() - started
     if rows != baseline[4]:
         raise ValueError("The staged row count differs from the initial NPPES batch")
+    peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return {
         "staged_providers": rows,
         "seconds": elapsed,
         "staged_providers_per_second": rows / elapsed,
-        "client_peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+        "client_peak_rss_kib": peak_rss // 1024 if platform.system() == "Darwin" else peak_rss,
     }
 
 
@@ -103,7 +106,7 @@ def prepare_planner_workloads(conn, baseline_day, latest_batch_id):
             WHERE upper_inf(valid_period);
 
         CREATE TEMP TABLE bench_boundaries ON COMMIT DROP AS
-        SELECT npi, lower(valid_period) AS valid_from,
+        SELECT npi, coalesce(lower(valid_period), '-infinity'::date) AS valid_from,
                coalesce(upper(valid_period), 'infinity'::date) AS valid_to
         FROM pg_temp.bench_provider;
         CREATE INDEX ON pg_temp.bench_boundaries (npi, valid_from, valid_to);
@@ -171,19 +174,22 @@ def run(conn, states, year, repetitions, archive, work_mem):
         "SELECT name, current_setting(name) FROM pg_settings WHERE name = ANY(%s)",
         (list(SETTINGS),),
     ).fetchall())
-    expected = conn.execute("""
-        SELECT count(*), sum(amount_usd) FROM fact_open_payment
-        WHERE payment_date >= %s AND payment_date < %s AND program_year = %s
-    """, params).fetchone()
-    if not expected[0] or any(
-        conn.execute(query, params).fetchone() != expected for query in (RANGE_JOIN, BOUNDARY_JOIN)
+    matched = {}
+    plans = {}
+    for scope, payment_cte in (
+        ("year", f"WITH payments AS ({PAYMENT_WINDOW}) "),
+        ("first_500", f"WITH payments AS MATERIALIZED ({PAYMENT_WINDOW} ORDER BY record_id LIMIT 500) "),
     ):
-        raise ValueError("Both point-in-time joins must cover the same nonempty payment set")
-    plans = {
-        "range_gist": measure(conn, RANGE_JOIN, repetitions, params),
-        "boundaries_btree": measure(conn, BOUNDARY_JOIN, repetitions, params),
-        "delta_with_partial_btree": measure(conn, MERGE_MATCH, repetitions),
-    }
+        expected = conn.execute(payment_cte + "SELECT count(*), sum(amount_usd) FROM payments", params).fetchone()
+        if not expected[0]:
+            raise ValueError(f"No payments in the {scope} point-in-time workload")
+        for index, join in (("range_gist", RANGE_JOIN), ("boundaries_btree", BOUNDARY_JOIN)):
+            statement = payment_cte + join
+            if conn.execute(statement, params).fetchone() != expected:
+                raise ValueError(f"The {index} join did not cover the {scope} payment set")
+            plans[f"{scope}_{index}"] = measure(conn, statement, repetitions, params)
+        matched[scope] = {"count": expected[0], "amount_usd": expected[1]}
+    plans["delta_with_partial_btree"] = measure(conn, MERGE_MATCH, repetitions)
     conn.execute("DROP INDEX pg_temp.bench_provider_active_npi")
     plans["delta_without_partial_btree"] = measure(conn, MERGE_MATCH, repetitions)
     for memory in work_mem:
@@ -200,7 +206,7 @@ def run(conn, states, year, repetitions, archive, work_mem):
             ("provider_versions", "open_providers", "delta_npis", "full_source_npis", "full_absent_npis"),
             sizes, strict=True,
         )),
-        "matched_payments": expected[0], "matched_amount_usd": expected[1],
+        "matched_payments": matched,
         "workloads": plans,
     }
 

@@ -6,7 +6,7 @@ WITH history AS (
            lag(p.primary_practice_state) OVER timeline AS prior_state,
            lag(p.primary_taxonomy_code) OVER timeline AS prior_taxonomy
     FROM dim_provider AS p
-    WINDOW timeline AS (PARTITION BY p.npi ORDER BY lower(p.valid_period))
+    WINDOW timeline AS (PARTITION BY p.npi ORDER BY lower(p.valid_period) NULLS FIRST)
 ),
 events AS (
     SELECT npi, lower(valid_period) AS changed_on, 'IN_SCOPE_CHANGE' AS event,
