@@ -1,8 +1,7 @@
 """Stream normalized provider rows from a CMS NPPES V.2 ZIP archive.
 
 The iterator emits columns in ``stg_provider`` order.  It reads only the
-national provider CSV; secondary locations and taxonomy child rows are a
-separate ingestion phase.
+national provider CSV once, including location and taxonomy child rows.
 """
 
 from __future__ import annotations
@@ -21,16 +20,14 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.csv as arrow_csv
 
+from .stream_children import MAIN_CHILD_FIELDS, TAXONOMY_SLOTS, main_locations, taxonomy_rows
+
 _STATE = "Provider Business Practice Location Address State Name"
 _ENUMERATED = "Provider Enumeration Date"
 _UPDATED = "Last Update Date"
 _DEACTIVATED = "NPI Deactivation Date"
 _REACTIVATED = "NPI Reactivation Date"
 _SOLE_PROPRIETOR = "Is Sole Proprietor"
-_TAXONOMY_FIELDS = tuple(
-    (f"Healthcare Provider Taxonomy Code_{slot}", f"Healthcare Provider Primary Taxonomy Switch_{slot}")
-    for slot in range(1, 16)
-)
 _FIELDS = (
     "NPI",
     "Entity Type Code",
@@ -43,7 +40,7 @@ _FIELDS = (
     "Provider Credential Text",
     "Provider Other Organization Name",
     _STATE, _SOLE_PROPRIETOR, _ENUMERATED, _UPDATED, _DEACTIVATED, _REACTIVATED,
-) + tuple(field for pair in _TAXONOMY_FIELDS for field in pair)
+) + tuple(field for code, switch, _, _ in TAXONOMY_SLOTS for field in (code, switch))
 _INDIVIDUAL_NAME_FIELDS = (
     "Provider Name Prefix Text", "Provider First Name", "Provider Middle Name",
     "Provider Last Name (Legal Name)", "Provider Name Suffix Text",
@@ -104,8 +101,7 @@ def _csv_blocks(source: BinaryIO) -> Iterator[bytes | memoryview]:
         yield pending
 
 
-def _filtered_rows(source, header, scope, tracked_npis):
-    fields = [*_FIELDS, *(field for field in (_COUNTRY, _NAME_TYPE) if field in header)]
+def _filtered_rows(source, header, fields, scope, tracked_npis):
     parse = arrow_csv.ParseOptions(newlines_in_values=True)
     convert = arrow_csv.ConvertOptions(
         include_columns=fields,
@@ -154,18 +150,9 @@ def provider_member(archive: ZipFile) -> str:
     return members[0]
 
 
-def stream_nppes(
-    path: Path | BinaryIO, states: Collection[str], tracked_npis: Collection[str]
+def _stream_records(
+    path: Path | BinaryIO, states: Collection[str], tracked_npis: Collection[str], *, include_children: bool,
 ) -> Iterator[tuple]:
-    """Yield in-scope or previously tracked provider rows from a V.2 archive.
-
-    Only other organization names identified by CMS as DBA (type 3) are
-    mapped; DBA names in the separate other-name file are not loaded here.
-    A blank-state tracked row without a current deactivation cannot establish
-    whether a provider moved, and is rejected rather than falsely recording an
-    interstate move. Malformed headers, rows, dates and identifying values raise
-    ValueError so the caller can roll back the batch.
-    """
     scope = {state.strip().upper() for state in states}
     with ZipFile(path) as archive, archive.open(provider_member(archive)) as source:
         first_line = source.readline().decode("utf-8-sig")
@@ -174,10 +161,12 @@ def stream_nppes(
         header = next(csv.reader([first_line], strict=True))
         if len(set(header)) != len(header):
             raise ValueError("NPPES provider CSV has duplicate column names")
-        missing = [name for name in _FIELDS if name not in header]
+        required = list(dict.fromkeys((*_FIELDS, *MAIN_CHILD_FIELDS))) if include_children else list(_FIELDS)
+        missing = [name for name in required if name not in header]
         if missing:
             raise ValueError(f"NPPES provider CSV missing columns: {', '.join(missing)}")
-        with closing(_filtered_rows(source, header, scope, tracked_npis)) as rows:
+        fields = list(dict.fromkeys([*required, *(field for field in (_COUNTRY, _NAME_TYPE) if field in header)]))
+        with closing(_filtered_rows(source, header, fields, scope, tracked_npis)) as rows:
             for row in rows:
                 npi = row["NPI"].strip()
                 country = row.get(_COUNTRY, "").strip().upper()
@@ -194,7 +183,7 @@ def stream_nppes(
                     name_parts = (row[field].strip() for field in _INDIVIDUAL_NAME_FIELDS)
                     legal_name = " ".join(filter(None, name_parts)) or None
                 taxonomy = next(
-                    (row[code].strip() for code, primary in _TAXONOMY_FIELDS
+                    (row[code].strip() for code, primary, _, _ in TAXONOMY_SLOTS
                      if row[primary].strip().upper() == "Y" and row[code].strip()),
                     None,
                 )
@@ -215,8 +204,29 @@ def stream_nppes(
                 other_name = _value(row["Provider Other Organization Name"])
                 dba = (other_name if row.get(_NAME_TYPE, "").strip() == "3"
                        and other_name != "<UNAVAIL>" else None)
-                yield (
+                provider = (
                     npi, int(entity) if entity else None, legal_name, dba, _value(row["Provider Credential Text"]),
                     state, taxonomy, _boolean(row[_SOLE_PROPRIETOR], _SOLE_PROPRIETOR, npi),
                     enumeration, updated, deactivation, reactivation, status,
                 )
+
+                if include_children and status != "MOVED_OUT_OF_STATE":
+                    yield provider, main_locations(row, npi), taxonomy_rows(row, npi)
+                else:
+                    yield provider, (), ()
+
+
+def stream_nppes_records(
+    path: Path | BinaryIO, states: Collection[str], tracked_npis: Collection[str]
+) -> Iterator[tuple]:
+    """Yield provider, location and taxonomy rows for each admitted provider."""
+    yield from _stream_records(path, states, tracked_npis, include_children=True)
+
+
+def stream_nppes(
+    path: Path | BinaryIO, states: Collection[str], tracked_npis: Collection[str]
+) -> Iterator[tuple]:
+    """Yield original provider tuples for in-scope or tracked NPIs."""
+    with closing(_stream_records(path, states, tracked_npis, include_children=False)) as records:
+        for provider, _, _ in records:
+            yield provider

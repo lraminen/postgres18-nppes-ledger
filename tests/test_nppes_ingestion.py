@@ -15,6 +15,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 from nppes_ledger.load_nppes import load_nppes
+from nppes_ledger.stream_children import _SECONDARY
 from nppes_ledger.stream_nppes import stream_nppes
 
 
@@ -66,6 +67,7 @@ def archive(tmp_path):
         with ZipFile(path, "w", ZIP_DEFLATED) as zf:
             zf.writestr(member, content.getvalue())
             zf.writestr(member.removesuffix(".csv") + "_fileheader.csv", ",".join(HEADERS))
+            zf.writestr(member.replace("npidata_", "pl_", 1), ",".join(("NPI", *_SECONDARY)) + "\n")
             zf.writestr("README.txt", "Synthetic fixture")
         return path
     return make
@@ -88,7 +90,10 @@ def db():
                                options=f"-c search_path={schema},public")
         # btree_gist may already be installed by the phase-one migration.
         conn.execute("CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public")
-        for filename in ("01_schema_audit.sql", "02_schema_dimensions.sql", "03_schema_facts.sql", "04_schema_staging.sql"):
+        for filename in (
+            "01_schema_audit.sql", "02_schema_dimensions.sql", "03_schema_facts.sql",
+            "04_schema_staging.sql", "05_schema_child_batches.sql",
+        ):
             conn.execute((ROOT / "sql" / filename).read_text())
         yield conn
     finally:
