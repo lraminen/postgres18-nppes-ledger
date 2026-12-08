@@ -21,3 +21,13 @@ SELECT NOT EXISTS (
 \else
     \echo Phase 1 schema is already applied.
 \endif
+
+SELECT NOT EXISTS (
+    SELECT FROM nppes_schema_migrations WHERE version = 2
+) AS apply_child_batch_log
+\gset
+
+\if :apply_child_batch_log
+    \ir ../05_schema_child_batches.sql
+    INSERT INTO nppes_schema_migrations (version) VALUES (2);
+\endif

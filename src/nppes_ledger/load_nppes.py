@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import re
-from contextlib import closing
 from datetime import date
 from pathlib import Path
 from time import perf_counter
@@ -17,7 +16,9 @@ import psycopg
 from psycopg.pq import TransactionStatus
 
 from .fetchers import fetch_archive
-from .stream_nppes import provider_member, stream_nppes
+from .load_children import CHILD_COUNTS, merge_children, stage_archive
+from .stream_children import secondary_member
+from .stream_nppes import provider_member
 
 MERGES = Path(__file__).resolve().parents[2] / "sql" / "merges"
 SOURCE_TYPES = {"full": "NPPES_FULL", "incremental": "NPPES_INCREMENTAL"}
@@ -58,6 +59,7 @@ def load_nppes(
         checksum = hashlib.file_digest(archive, "sha256").hexdigest()
         with ZipFile(archive) as zipped:
             member = Path(provider_member(zipped)).name
+            secondary = secondary_member(zipped)
         dates = re.fullmatch(r"npidata_pfile_([0-9]{8})-([0-9]{8})\.csv", member, re.I)
         if dates:
             start, end = map(date.fromisoformat, dates.groups())
@@ -66,56 +68,80 @@ def load_nppes(
             archive_mode = "incremental" if (end - start).days <= 7 else "full"
             if archive_mode != mode or end != as_of:
                 raise ValueError(f"CMS archive {member} requires --mode {archive_mode} --as-of {end}")
+            expected_secondary = member.lower().replace("npidata_pfile_", "pl_pfile_", 1)
+            if not secondary or Path(secondary).name.lower() != expected_secondary:
+                raise ValueError(f"CMS archive {member} requires its companion {expected_secondary}")
         # Serialize scope checks, tracked-NPI reads, and writes for this ledger.
         # Refresh the snapshot after waiting for a concurrent batch to commit.
         cursor.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         cursor.execute("SELECT pg_advisory_xact_lock(18, 2)")
         cursor.execute(
             """
-            SELECT batch_id, as_of_date, target_states, source_type, source_checksum_sha256
-            FROM ingest_batch_log
-            WHERE source_type IN ('NPPES_FULL', 'NPPES_INCREMENTAL')
-            ORDER BY as_of_date DESC, batch_id DESC
+            SELECT p.batch_id, p.as_of_date, p.target_states, p.source_type,
+                   p.source_checksum_sha256, c.batch_id IS NOT NULL
+            FROM ingest_batch_log AS p
+            LEFT JOIN nppes_child_batch_log AS c USING (batch_id)
+            WHERE p.source_type IN ('NPPES_FULL', 'NPPES_INCREMENTAL')
+            ORDER BY p.as_of_date DESC, p.batch_id DESC
             """
         )
         history = cursor.fetchall()
         if history and any(sorted(batch[2]) != states for batch in history):
             raise ValueError("State scope differs from the existing ledger. Use a separate database or schema")
-        for batch_id, batch_date, _, batch_type, batch_checksum in history:
+        pending = next((batch for batch in reversed(history) if not batch[5]), None)
+        replay = False
+        previous_date = history[0][1] if history else None
+        baseline_date = history[-1][1] if history else as_of
+        for index, (batch_id, batch_date, _, batch_type, batch_checksum, children_applied) in enumerate(history):
             if batch_checksum == checksum:
                 if batch_type != source_type or batch_date != as_of:
                     raise ValueError(f"This archive was already loaded as {batch_type} for {batch_date}")
-                return {
-                    "batch_id": batch_id,
-                    "replayed": True,
-                    "rows_staged": 0,
-                    **counts,
-                    "rows_missing_from_full": 0,
-                }
+                if children_applied:
+                    return {
+                        "batch_id": batch_id, "replayed": True, "child_backfilled": False,
+                        "rows_staged": 0, **counts, "rows_missing_from_full": 0, **CHILD_COUNTS,
+                    }
+                replay = True
+                previous_date = history[index + 1][1] if index + 1 < len(history) else None
+                break
+        if pending and (not replay or batch_id != pending[0]):
+            raise ValueError(f"Backfill the original NPPES archive for {pending[1]} before proceeding")
         baseline = not history
         if baseline and mode != "full":
             raise ValueError("Load a full baseline before replaying incremental archives")
-        if history and as_of <= history[0][1]:
+        if not replay and previous_date and as_of <= previous_date:
             raise ValueError(f"Batch date must be after {history[0][1]}")
 
-        cursor.execute(
-            "SELECT npi FROM dim_provider WHERE upper_inf(valid_period)"
-        )
+        if replay:
+            cursor.execute(
+                """
+                SELECT npi FROM dim_provider WHERE valid_period @> %s::date
+                UNION
+                SELECT npi FROM provider_change_audit WHERE batch_id = %s
+                """,
+                (previous_date, batch_id),
+            )
+        else:
+            cursor.execute("SELECT npi FROM dim_provider WHERE upper_inf(valid_period)")
         tracked_npis = {npi for (npi,) in cursor}
-        cursor.execute(
-            "CREATE TEMP TABLE nppes_provider_stage (LIKE stg_provider) ON COMMIT DROP"
+        secondary_available = secondary is not None
+        rows_staged = stage_archive(
+            cursor, archive, states, tracked_npis, secondary_available=secondary_available,
         )
-        rows_staged = 0
-        with closing(stream_nppes(archive, states, tracked_npis)) as rows:
-            with cursor.copy("COPY pg_temp.nppes_provider_stage FROM STDIN") as copy:
-                for row in rows:
-                    copy.write_row(row)
-                    rows_staged += 1
         if mode == "full" and not rows_staged:
             raise ValueError("Full archive contains no rows for the ledger state scope")
         # Reject duplicates explicitly before MERGE, even when both rows are no-ops.
         cursor.execute("CREATE UNIQUE INDEX ON pg_temp.nppes_provider_stage (npi)")
         cursor.execute("ANALYZE pg_temp.nppes_provider_stage")
+        if replay:
+            child_counts = merge_children(
+                cursor, MERGES, batch_id=batch_id, as_of=as_of, previous_date=previous_date,
+                baseline_date=baseline_date, secondary_available=secondary_available,
+            )
+            return {
+                "batch_id": batch_id, "replayed": True, "child_backfilled": True,
+                "rows_staged": 0, **counts, "rows_missing_from_full": 0, **child_counts,
+            }
         cursor.execute(
             """
             SELECT npi FROM pg_temp.nppes_provider_stage
@@ -170,6 +196,10 @@ def load_nppes(
                 {"batch_id": batch_id, "as_of": as_of},
             )
             rows_missing = dict(cursor.fetchall()).get("MISSING_FROM_FULL", 0)
+        child_counts = merge_children(
+            cursor, MERGES, batch_id=batch_id, as_of=as_of, previous_date=previous_date,
+            baseline_date=baseline_date, secondary_available=secondary_available,
+        )
         cursor.execute(
             """
             UPDATE ingest_batch_log
@@ -183,9 +213,11 @@ def load_nppes(
     return {
         "batch_id": batch_id,
         "replayed": False,
+        "child_backfilled": False,
         "rows_staged": rows_staged,
         **counts,
         "rows_missing_from_full": rows_missing,
+        **child_counts,
     }
 
 

@@ -2,7 +2,7 @@
 
 A state-scoped PostgreSQL 18 ledger for CMS provider history and Open Payments. The project aims to answer which practice location and specialty a provider held on the date of a payment, whether the NPI was active that day, and whether an apparent disappearance was a deactivation or a move out of scope.
 
-Phase 1 provides the PostgreSQL 18 environment and temporal schema. Phase 2 adds state-scoped monthly and weekly NPPES V.2 provider ingestion with auditable history. See the [ingestion runbook](ingestion/README.md) for commands and replay results.
+Phase 1 provides the PostgreSQL 18 environment and temporal schema. Phase 2 adds state-scoped NPPES V.2 provider ingestion. Phase 3 adds temporal practice locations, mailing addresses, and taxonomy and license records. See the [ingestion runbook](ingestion/README.md) for replay commands, upgrade steps, and an as-of query.
 
 ## Local setup
 
@@ -16,9 +16,9 @@ make db-down
 | Command | What it does |
 | --- | --- |
 | `make setup` | Syncs Python dependencies from `uv.lock` and creates `.env` from `.env.example` with a generated local password on first run. |
-| `make up` | Runs setup, waits for PostgreSQL, and applies the Phase 1 schema. |
+| `make up` | Runs setup, waits for PostgreSQL, and applies pending migrations. |
 | `make db-up` | Starts PostgreSQL 18.7 and waits for the service health check. |
-| `make migrate` | Applies the ordered Phase 1 SQL in a single transaction and records the applied version. Existing bootstrap volumes retain their data. |
+| `make migrate` | Applies pending migrations in a single transaction and records their versions. Existing bootstrap volumes retain their data. |
 | `make test-constraints` | Checks overlap rejection, payment-date coverage, and deferred range splits against the migrated tables. Synthetic fixtures roll back at the end. |
 | `make test` | Runs the original PostgreSQL 18 smoke test using temporary tables. |
 | `make db-down` | Stops and removes the Compose containers. The named PostgreSQL volume persists. |
@@ -41,7 +41,7 @@ See the [architecture and dataset notes](docs/architecture.md).
 | Path | Purpose |
 | --- | --- |
 | `docs/` | Architecture, dataset provenance, decisions, and contributor notes. |
-| `sql/00_extensions.sql`–`sql/04_schema_staging.sql` | Ordered extension, audit, dimension, fact, and staging SQL. |
+| `sql/00_extensions.sql`–`sql/05_schema_child_batches.sql` | Ordered extension, audit, dimension, fact, and staging SQL. |
 | `sql/migrations/` | Transactional migration entry point. |
 | `sql/merges/` | Full and incremental reconciliation and validated payment-load SQL. |
 | `sql/analytics/` | Point-in-time attribution, compliance, mobility, and timeline queries. |
