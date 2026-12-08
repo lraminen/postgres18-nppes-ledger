@@ -2,7 +2,7 @@
 
 A state-scoped PostgreSQL 18 ledger for CMS provider history and Open Payments. The project aims to answer which practice location and specialty a provider held on the date of a payment, whether the NPI was active that day, and whether an apparent disappearance was a deactivation or a move out of scope.
 
-Phase 1 provides a pinned PostgreSQL container, a locked Python environment, the temporal schema, and constraint tests. Data loaders, payment analytics, and benchmarks are planned work.
+Phase 1 provides the PostgreSQL 18 environment and temporal schema. Phase 2 adds state-scoped monthly and weekly NPPES V.2 provider ingestion with auditable history. See the [ingestion runbook](ingestion/README.md) for commands and replay results.
 
 ## Local setup
 
@@ -29,7 +29,7 @@ The commands also work in Codex Cloud when the environment exposes Docker and Co
 
 ## Project design
 
-- Stream NPPES V.2 full and weekly ZIP snapshots into PostgreSQL staging with psycopg COPY. Retain already-tracked NPIs in the filter so blank-state deactivations and interstate moves can be reconciled correctly.
+- Stream NPPES V.2 full and weekly ZIP snapshots into PostgreSQL staging with psycopg COPY. The loader retains open provider NPIs in the filter to reconcile blank-state deactivations and out-of-scope moves.
 - Store provider, practice-location, and taxonomy history in half-open `daterange` values. Use `WITHOUT OVERLAPS` for temporal keys, a `PERIOD` foreign key for payment-date coverage, and categorized quarantine for invalid or out-of-scope payments.
 - Start with the CMS V.2 quickstart scoped to VA and then VA, MD, and DC. The baseline assumes the observed provider attributes from enumeration until the first observed change. Use the optional NBER replay for earlier observed history.
 - Deliver fixture-backed ingestion and point-in-time queries first. Keep Rust FDW and Arrow Flight SQL experiments independent of the core milestone.
