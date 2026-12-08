@@ -31,3 +31,13 @@ SELECT NOT EXISTS (
     \ir ../05_schema_child_batches.sql
     INSERT INTO nppes_schema_migrations (version) VALUES (2);
 \endif
+
+SELECT NOT EXISTS (
+    SELECT FROM nppes_schema_migrations WHERE version = 3
+) AS apply_open_payment_batch_log
+\gset
+
+\if :apply_open_payment_batch_log
+    \ir ../06_schema_open_payment_batches.sql
+    INSERT INTO nppes_schema_migrations (version) VALUES (3);
+\endif

@@ -1,5 +1,7 @@
 # NPPES V.2 provider ingestion
 
+Use the [Open Payments runbook](open-payments.md) once the provider ledger is loaded.
+
 Run `make up` in the repository root and use a fresh PostgreSQL database or schema for each state scope. The loader connects with `NPPES_DATABASE_URL` or standard libpq settings. For local Compose, export the values from the generated `.env` without committing them.
 
 ```sh
